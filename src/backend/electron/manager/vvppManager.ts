@@ -161,6 +161,9 @@ export class VvppManager {
 
   /**
    * 追加
+   *
+   * 成功すると、extractedEngineFilesの所有権は移る。
+   * 失敗した場合は移らないので、呼び出し側で後処理する必要がある。
    */
   async install(params: {
     extractedEngineFiles: ExtractedEngineFiles;
@@ -186,7 +189,11 @@ export class VvppManager {
           to: engineDir,
         });
       } else {
-        this.markWillMove({ extractedEngineFiles, to: engineDir });
+        // アプリ終了時まで展開したファイルを残しておく必要があるので、所有権を引き取る
+        this.markWillMove({
+          extractedEngineFiles: extractedEngineFiles.transferOwnership(),
+          to: engineDir,
+        });
       }
     } else {
       await extractedEngineFiles.move(engineDir);

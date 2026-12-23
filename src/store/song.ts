@@ -4,6 +4,7 @@ import {
   currentDateString,
   DEFAULT_PROJECT_NAME,
   DEFAULT_STYLE_NAME,
+  findInitialSinger,
   findInitialSingingTeacher,
   generateLabelFileData,
   type PhonemeTimingLabel,
@@ -862,18 +863,12 @@ export const songStore = createPartialStore<SongStoreTypes>({
       if (userOrderedCharacterInfos == undefined)
         throw new Error("userOrderedCharacterInfos == undefined");
 
-      const engineId = singer?.engineId ?? state.engineIds[0];
+      const newSinger = singer ?? findInitialSinger(userOrderedCharacterInfos);
+      if (newSinger == undefined)
+        throw new Error("歌手が見つかりませんでした。");
 
-      const defaultStyleId =
-        userOrderedCharacterInfos[0].metas.styles[0].styleId;
-      const styleId = singer?.styleId ?? defaultStyleId;
-
-      void actions.SETUP_SINGER({ singer: { engineId, styleId } });
-      mutations.SET_SINGER({
-        singer: { engineId, styleId },
-        withRelated,
-        trackId,
-      });
+      void actions.SETUP_SINGER({ singer: newSinger });
+      mutations.SET_SINGER({ singer: newSinger, withRelated, trackId });
     },
   },
 

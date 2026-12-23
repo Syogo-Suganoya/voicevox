@@ -20,6 +20,7 @@ import {
   buildAudioFileNameFromRawData,
   getToolbarButtonName,
   isOnCommandOrCtrlKeyDown,
+  findInitialSinger,
   findInitialSingingTeacher,
   filterCharacterInfosByStyleType,
   generateUniqueFilePath,
@@ -460,6 +461,66 @@ describe("filterCharacterInfosByStyleType", () => {
     expect(filtered[0].metas.styles.length).toBe(1);
     expect(filtered[1].metas.styles.length).toBe(1);
     expect(filtered[2].metas.styles.length).toBe(1);
+  });
+});
+
+describe("findInitialSinger", () => {
+  const createCharacterInfo = (
+    styles: { styleId: number; styleType: StyleType; engineId: EngineId }[],
+  ): CharacterInfo => ({
+    portraitPath: "path/to/portrait",
+    metas: {
+      policy: "policy",
+      speakerName: "speakerName",
+      speakerUuid: SpeakerId(uuid4()),
+      styles: styles.map(({ styleId, styleType, engineId }) => ({
+        styleType,
+        styleName: "styleName",
+        engineId,
+        styleId: StyleId(styleId),
+        iconPath: "path/to/icon",
+        portraitPath: "path/to/portrait",
+        voiceSamplePaths: [],
+      })),
+    },
+  });
+  const engineId1 = EngineId(uuid4());
+  const engineId2 = EngineId(uuid4());
+
+  test("ハミングが先に並んでいても最初のソングを選ぶ", () => {
+    const characterInfos = [
+      createCharacterInfo([
+        { styleId: 1, styleType: "frame_decode", engineId: engineId1 },
+      ]),
+      createCharacterInfo([
+        { styleId: 2, styleType: "frame_decode", engineId: engineId2 },
+        { styleId: 3, styleType: "sing", engineId: engineId2 },
+      ]),
+      createCharacterInfo([
+        { styleId: 4, styleType: "sing", engineId: engineId1 },
+      ]),
+    ];
+    expect(findInitialSinger(characterInfos)).toEqual({
+      engineId: engineId2,
+      styleId: StyleId(3),
+    });
+  });
+
+  test("ソングが無ければ最初のスタイルを選ぶ", () => {
+    const characterInfos = [
+      createCharacterInfo([
+        { styleId: 1, styleType: "frame_decode", engineId: engineId2 },
+        { styleId: 2, styleType: "frame_decode", engineId: engineId2 },
+      ]),
+    ];
+    expect(findInitialSinger(characterInfos)).toEqual({
+      engineId: engineId2,
+      styleId: StyleId(1),
+    });
+  });
+
+  test("歌手がいなければundefinedを返す", () => {
+    expect(findInitialSinger([])).toBeUndefined();
   });
 });
 

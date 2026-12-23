@@ -49,11 +49,14 @@ test<Context>("エンジンを展開できる", async ({ manager }) => {
   const targetName = "perfect.vvpp";
   const vvppFilePath = await createVvppFile(targetName, tmpDir);
 
-  const extractedEngineFiles = await manager.extract(vvppFilePath);
-  await expect(extractedEngineFiles.needsCleanup()).resolves.toBe(true);
-
-  await extractedEngineFiles.cleanup();
-  await expect(extractedEngineFiles.needsCleanup()).resolves.toBe(false);
+  let extractedEngineDir: string;
+  {
+    await using extractedEngineFiles = await manager.extract(vvppFilePath);
+    extractedEngineDir = extractedEngineFiles.getExtractedEngineDir();
+    expect(fs.existsSync(extractedEngineDir)).toBe(true);
+  }
+  // スコープを抜けると自動で削除される
+  expect(fs.existsSync(extractedEngineDir)).toBe(false);
 });
 
 test<Context>("エンジンをインストールできる", async ({
@@ -63,10 +66,47 @@ test<Context>("エンジンをインストールできる", async ({
   const targetName = "perfect.vvpp";
   const vvppFilePath = await createVvppFile(targetName, tmpDir);
 
-  const extractedEngineFiles = await manager.extract(vvppFilePath);
-  await manager.install({ extractedEngineFiles, immediate: true });
+  let extractedEngineDir: string;
+  {
+    await using extractedEngineFiles = await manager.extract(vvppFilePath);
+    extractedEngineDir = extractedEngineFiles.getExtractedEngineDir();
+    await manager.install({ extractedEngineFiles, immediate: true });
+  }
   expect(getEngineDirInfos(vvppEngineDir).length).toBe(1);
-  await expect(extractedEngineFiles.needsCleanup()).resolves.toBe(false);
+  expect(fs.existsSync(extractedEngineDir)).toBe(false);
+});
+
+test<Context>("置き換えを予約したエンジンは、スコープを抜けても削除されない", async ({
+  vvppEngineDir,
+  manager,
+}) => {
+  const vvppFilePath = await createVvppFile("perfect.vvpp", tmpDir);
+  await manager.install({
+    extractedEngineFiles: await manager.extract(vvppFilePath),
+    immediate: true,
+  });
+
+  let extractedEngineDir: string;
+  {
+    await using extractedEngineFiles = await manager.extract(vvppFilePath);
+    extractedEngineDir = extractedEngineFiles.getExtractedEngineDir();
+    await manager.install({ extractedEngineFiles, immediate: false });
+  }
+  expect(fs.existsSync(extractedEngineDir)).toBe(true);
+
+  await manager.handleMarkedEngineDirs();
+  expect(fs.existsSync(extractedEngineDir)).toBe(false);
+  expect(getEngineDirInfos(vvppEngineDir).length).toBe(1);
+});
+
+test<Context>("所有権を渡したエンジンは移動できない", async ({ manager }) => {
+  const vvppFilePath = await createVvppFile("perfect.vvpp", tmpDir);
+  const extractedEngineFiles = await manager.extract(vvppFilePath);
+  await using _newOwner = extractedEngineFiles.transferOwnership();
+
+  await expect(
+    extractedEngineFiles.move(path.join(tmpDir, uuid4())),
+  ).rejects.toThrow("所有権が移っています");
 });
 
 test<Context>("エンジンを２回インストールすると処理が予約され、後で上書きされる", async ({

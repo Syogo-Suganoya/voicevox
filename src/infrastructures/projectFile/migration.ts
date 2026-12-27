@@ -76,6 +76,11 @@ export const migrateProjectFileObject = async (
   };
 
   // Migration
+  // NOTE:
+  // 既にデータがある、または変換済みの場合は何もしないようにする。
+  // `<0.27.0`のような条件には、`0.27.0-dev`や`0.27.0-preview.0`も当てはまる。
+  // 確かめずに上書きや変換をすると、これらの版で保存したプロジェクトを開いたときに、
+  // データが消えたり、プロジェクトを開けなくなったりする。
   const engineId = EngineId("074fc39e-678b-4c13-8916-ffca8d505d1d");
 
   if (semver.satisfies(projectAppVersion, "<0.4", semverSatisfiesOptions)) {
@@ -252,43 +257,51 @@ export const migrateProjectFileObject = async (
   if (semver.satisfies(projectAppVersion, "<0.17.1", semverSatisfiesOptions)) {
     // 声量調整値の追加
     for (const track of projectData.song.tracks) {
-      track.volumeRangeAdjustment = 0;
+      track.volumeRangeAdjustment ??= 0;
     }
   }
 
   if (semver.satisfies(projectAppVersion, "<0.19.0", semverSatisfiesOptions)) {
     // ピッチ編集値の追加
     for (const track of projectData.song.tracks) {
-      track.pitchEditData = [];
+      track.pitchEditData ??= [];
     }
   }
 
   if (semver.satisfies(projectAppVersion, "<0.20.0", semverSatisfiesOptions)) {
     // tracks: Track[] -> tracks: Record<TrackId, Track> + trackOrder: TrackId[]
-    const newTracks: Record<TrackId, unknown> = {};
-    for (const track of projectData.song.tracks) {
-      track.name = DEFAULT_TRACK_NAME;
-      track.solo = false;
-      track.mute = false;
-      track.gain = 1;
-      track.pan = 0;
-      newTracks[TrackId(uuid4())] = track;
+    if (Array.isArray(projectData.song.tracks)) {
+      const newTracks: Record<TrackId, unknown> = {};
+      for (const track of projectData.song.tracks) {
+        newTracks[TrackId(uuid4())] = track;
+      }
+      projectData.song.tracks = newTracks;
+      projectData.song.trackOrder = Object.keys(newTracks);
     }
-    projectData.song.tracks = newTracks;
-    projectData.song.trackOrder = Object.keys(newTracks);
+
+    // トラック名とミキサーの値の追加
+    // NOTE: 0.20.0-devには、tracksが変換済みでもこれらの値がないものがある
+    for (const trackId in projectData.song.tracks) {
+      const track = projectData.song.tracks[trackId];
+      track.name ??= DEFAULT_TRACK_NAME;
+      track.solo ??= false;
+      track.mute ??= false;
+      track.gain ??= 1;
+      track.pan ??= 0;
+    }
   }
 
   if (semver.satisfies(projectAppVersion, "<0.22.0", semverSatisfiesOptions)) {
     // 文内無音倍率の追加
     for (const audioItemsKey in projectData.talk.audioItems) {
-      projectData.talk.audioItems[audioItemsKey].query.pauseLengthScale = 1;
+      projectData.talk.audioItems[audioItemsKey].query.pauseLengthScale ??= 1;
     }
   }
 
   if (semver.satisfies(projectAppVersion, "<0.24.0", semverSatisfiesOptions)) {
     // 音素タイミング編集値の追加
     for (const trackId in projectData.song.tracks) {
-      projectData.song.tracks[trackId].phonemeTimingEditData = {};
+      projectData.song.tracks[trackId].phonemeTimingEditData ??= {};
     }
   }
 

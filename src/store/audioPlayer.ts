@@ -53,6 +53,7 @@ export async function playAudioStream(
   cancel.addEventListener("abort", onAbort, { once: true });
 
   let lastBufferEndTime = audioContext.currentTime;
+  let lastSourceEnded = Promise.resolve();
 
   const header = await Promise.race([cancelledPromise, stream.readHeader()]);
   if (header === cancelledMarker) return;
@@ -109,6 +110,10 @@ export async function playAudioStream(
     const source = audioContext.createBufferSource();
     source.buffer = audioBuffer;
     source.connect(audioContext.destination);
+    const { promise: sourceEnded, resolve: resolveSourceEnded } =
+      Promise.withResolvers<void>();
+    source.onended = () => resolveSourceEnded();
+    lastSourceEnded = sourceEnded;
     cancelables.use({
       [Symbol.dispose]() {
         source.disconnect();
@@ -133,13 +138,9 @@ export async function playAudioStream(
   }
 
   // 最後のチャンクの再生が終了するか、中断されるまで待つ
-  const { promise: playbackEnded, resolve: resolvePlaybackEnd } =
-    Promise.withResolvers<void>();
-  using _playbackEndNotifier = new DisposableTimeout(
-    (lastBufferEndTime - audioContext.currentTime) * 1000,
-    resolvePlaybackEnd,
-  );
-  await Promise.race([playbackEnded, cancelledPromise]);
+  // NOTE: 出力デバイスの起動直後などはAudioContextの時刻が実時間より遅れることがあり、
+  //       タイマーで待つと末尾が再生される前に止めてしまうため、endedイベントで判定する
+  await Promise.race([lastSourceEnded, cancelledPromise]);
 }
 
 const audioPlayMutex = new AbortableMutex();

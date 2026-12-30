@@ -1,7 +1,16 @@
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { app, dialog, Menu, net, protocol, session, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  net,
+  protocol,
+  session,
+  shell,
+} from "electron";
 import electronLog from "electron-log/main";
 import dayjs from "dayjs";
 import { initializeEngineInfoManager } from "./manager/engineInfoManager";
@@ -74,6 +83,9 @@ async function runCli(mode: Exclude<LaunchMode, { type: "start" }>) {
   }
   // 最新情報の取得とダウンロードには Electron の準備が必要。
   await app.whenReady();
+  if (mode.type !== "nsis-fetch-engine-infos") {
+    notifyInstallingOnEditorLaunch();
+  }
   await getConfigManager().initialize();
   const controller = getEngineAndVvppController();
   const engineIds = controller.getDownloadableDefaultEnginePackageIds();
@@ -112,6 +124,69 @@ async function runCli(mode: Exclude<LaunchMode, { type: "start" }>) {
       throw new ExhaustiveError(mode);
   }
   app.exit(0);
+}
+
+/** CLIでのエンジンのインストール中にエディタが起動されたとき、インストール中であることをウィンドウで伝える。 */
+function notifyInstallingOnEditorLaunch() {
+  let win: BrowserWindow | undefined;
+  // NOTE: macOSでは親ウィンドウのない`dialog.showMessageBox`が処理をブロックし、
+  // インストールが止まってしまうので、ダイアログではなくウィンドウを使う。
+  const showInstallingWindow = () => {
+    if (win != undefined) {
+      win.show();
+      return;
+    }
+    win = new BrowserWindow({
+      title: "VOICEVOX",
+      width: 440,
+      height: 160,
+      useContentSize: true,
+      center: true,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      autoHideMenuBar: true,
+    });
+    win.on("closed", () => {
+      win = undefined;
+    });
+    const html = `<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>VOICEVOX</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 24px; font: 14px/1.7 system-ui, sans-serif; }
+      h1 { margin: 0 0 8px; font-size: 16px; }
+      p { margin: 0; }
+    </style>
+  </head>
+  <body>
+    <h1>エンジンをインストール中です</h1>
+    <p>完了してから、もう一度VOICEVOXを起動してください。</p>
+  </body>
+</html>`;
+    win
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+      .catch((e) => log.error(e));
+  };
+
+  // ウィンドウを閉じても、インストールは続ける。
+  app.on("window-all-closed", () => {});
+
+  app.on("second-instance", (_event, _argv, _workDir, rawData) => {
+    const data = rawData as SingleInstanceLockData;
+    if (data.engineInstall) return;
+    showInstallingWindow();
+  });
+  // macOSでは起動中のアプリを開いても新しいプロセスが作られず、代わりに以下のイベントが発生する。
+  app.on("activate", showInstallingWindow);
+  app.on("open-file", (event) => {
+    event.preventDefault();
+    showInstallingWindow();
+  });
 }
 
 function requestSingleInstanceLock(data: SingleInstanceLockData) {

@@ -16,10 +16,12 @@ export type RemoteFileInfo = {
  * 複数のファイルを並列にダウンロードするクラス。
  * ダウンロードしたファイルは、[Symbol.asyncDispose]で削除される。
  *
- * ファイルは`${downloadDir}/${name}`に保存される。
+ * downloadDirに元からあるファイルを上書き・削除しないように、
+ * ファイルはdownloadDir内に作成した一時フォルダに保存される。
  */
 export class MultiDownloader {
   private internalDownloadedPaths: string[] = [];
+  private tempDir: string | undefined;
   public readonly totalBytes: number;
 
   constructor(
@@ -39,51 +41,54 @@ export class MultiDownloader {
   }
 
   async download() {
+    const tempDir = await fs.promises.mkdtemp(
+      path.join(this.downloadDir, "voicevox-download-"),
+    );
+    this.tempDir = tempDir;
+
     let downloadedBytes = 0;
     const abort = new AbortController();
-    await Promise.all(
-      this.remoteFiles.map(async (p, i) => {
-        try {
-          const { url, name } = p;
-          log.info(`Download ${name} from ${url}`);
+    const downloads = this.remoteFiles.map(async (p, i) => {
+      try {
+        const { url, name } = p;
+        log.info(`Download ${name} from ${url}`);
 
-          const res = await net.fetch(url, { signal: abort.signal });
-          if (!res.ok || res.body == null)
-            throw new Error(`Failed to download ${name} from ${url}`);
-          const downloadPath = path.join(this.downloadDir, name);
-          this.internalDownloadedPaths[i] = downloadPath;
-          const fileStream = fs.createWriteStream(downloadPath);
+        const res = await net.fetch(url, { signal: abort.signal });
+        if (!res.ok || res.body == null)
+          throw new Error(`Failed to download ${name} from ${url}`);
+        const downloadPath = path.join(tempDir, name);
+        this.internalDownloadedPaths[i] = downloadPath;
 
-          // ファイルに書き込む
-          await res.body.pipeTo(
-            new WritableStream({
-              write: (chunk) => {
-                fileStream.write(chunk);
-                downloadedBytes += chunk.length;
-                this.callbacks?.onProgress?.({
-                  type: "download",
-                  progress: (downloadedBytes / this.totalBytes) * 100,
-                });
-              },
-            }),
-          );
+        // ファイルに書き込む
+        await using file = await fs.promises.open(downloadPath, "w");
+        await res.body.pipeTo(
+          new WritableStream({
+            write: async (chunk) => {
+              await file.writeFile(chunk);
+              downloadedBytes += chunk.length;
+              this.callbacks?.onProgress?.({
+                type: "download",
+                progress: (downloadedBytes / this.totalBytes) * 100,
+              });
+            },
+          }),
+        );
 
-          // ファイルを確実に閉じる
-          const { promise, resolve, reject } = Promise.withResolvers<void>();
-          fileStream.on("close", resolve);
-          fileStream.on("error", reject);
-          fileStream.close();
-          await promise;
+        log.info(`Downloaded ${name} to ${downloadPath}`);
 
-          log.info(`Downloaded ${name} to ${downloadPath}`);
+        // TODO: ハッシュチェック
+      } catch (error) {
+        abort.abort();
+        throw error;
+      }
+    });
 
-          // TODO: ハッシュチェック
-        } catch (error) {
-          abort.abort();
-          throw error;
-        }
-      }),
-    );
+    try {
+      await Promise.all(downloads);
+    } finally {
+      // 書き込み中のまま一時フォルダが削除されないように、中断したものも含めて終了を待つ
+      await Promise.allSettled(downloads);
+    }
   }
 
   get downloadedPaths() {
@@ -91,12 +96,14 @@ export class MultiDownloader {
   }
 
   async [Symbol.asyncDispose]() {
-    // ダウンロードしたファイルを削除
-    await Promise.all(
-      this.downloadedPaths.map(async (path) => {
-        log.info(`Delete downloaded file: ${path}`);
-        await fs.promises.unlink(path);
-      }),
-    );
+    if (this.tempDir == undefined) return;
+
+    // ダウンロードしたファイルを一時フォルダごと削除
+    log.info(`Delete downloaded files: ${this.tempDir}`);
+    await fs.promises.rm(this.tempDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+    });
   }
 }

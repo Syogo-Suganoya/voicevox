@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MultiDownloader } from "@/backend/electron/multiDownloader";
 
 // TODO: setTimeoutを使うとテストの実行時間が伸びたりテストが不安定になってしまうので、
@@ -125,10 +125,9 @@ test("ダウンロードしたファイルはSymbol.asyncDisposeで自動削除�
       },
     ]);
     await downloader.download();
-    expect(downloader.downloadedPaths).toStrictEqual([
-      path.join(tempDir.path, "simple.txt"),
-      path.join(tempDir.path, "simple2.txt"),
-    ]);
+    expect(
+      downloader.downloadedPaths.map((filePath) => path.basename(filePath)),
+    ).toStrictEqual(["simple.txt", "simple2.txt"]);
     for (const filePath of downloader.downloadedPaths) {
       const stat = await fs.stat(filePath);
       expect(stat.isFile()).toBe(true);
@@ -140,6 +139,7 @@ test("ダウンロードしたファイルはSymbol.asyncDisposeで自動削除�
   for (const filePath of downloadedPaths) {
     await expect(fs.stat(filePath)).rejects.toThrow();
   }
+  expect(await fs.readdir(tempDir.path)).toStrictEqual([]);
 });
 
 test("複数ファイルを同時にダウンロードできる", async () => {
@@ -256,13 +256,72 @@ test("一つエラーが起きると全体が失敗し、かつそのときで�
     expect(slow1000State).toBe("pending");
   }
 
-  const downloadedPaths = [
-    path.join(tempDir.path, "slow1.txt"),
-    path.join(tempDir.path, "fail.txt"),
-    path.join(tempDir.path, "slow3.txt"),
-  ];
   // スコープを抜けると削除される
-  for (const filePath of downloadedPaths) {
-    await expect(fs.stat(filePath)).rejects.toThrow();
+  expect(await fs.readdir(tempDir.path)).toStrictEqual([]);
+});
+
+describe("保存先に同名のファイルがあるとき", () => {
+  async function setup() {
+    const tempDir = await temporaryDirectory();
+    const existingFilePath = path.join(tempDir.path, "same-name.txt");
+    await fs.writeFile(existingFilePath, "existing content");
+    return {
+      tempDir,
+      expectExistingFileIsKept: async () => {
+        expect(await fs.readdir(tempDir.path)).toStrictEqual(["same-name.txt"]);
+        expect(await fs.readFile(existingFilePath, "utf-8")).toBe(
+          "existing content",
+        );
+      },
+    };
   }
+
+  test("ダウンロードに成功しても既存のファイルは変わらない", async () => {
+    const { tempDir, expectExistingFileIsKept } = await setup();
+    await using _tempDir = tempDir;
+    await using dummyServer = new TestServer({
+      "/simple": async (_req, res) => {
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.statusCode = 200;
+        res.end("Hello, World!");
+      },
+    });
+
+    {
+      await using downloader = new MultiDownloader(tempDir.path, [
+        { name: "same-name.txt", size: 13, url: `${dummyServer.url}/simple` },
+      ]);
+      await downloader.download();
+      expect(await fs.readFile(downloader.downloadedPaths[0], "utf-8")).toBe(
+        "Hello, World!",
+      );
+    }
+
+    await expectExistingFileIsKept();
+  });
+
+  test("ダウンロードの途中で失敗しても既存のファイルは変わらない", async () => {
+    const { tempDir, expectExistingFileIsKept } = await setup();
+    await using _tempDir = tempDir;
+    await using dummyServer = new TestServer({
+      "/disconnect": async (_req, res) => {
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.writeHead(200, { "Content-Length": "13" });
+        res.write("Hello", () => res.destroy());
+      },
+    });
+
+    {
+      await using downloader = new MultiDownloader(tempDir.path, [
+        {
+          name: "same-name.txt",
+          size: 13,
+          url: `${dummyServer.url}/disconnect`,
+        },
+      ]);
+      await expect(downloader.download()).rejects.toThrow();
+    }
+
+    await expectExistingFileIsKept();
+  });
 });
